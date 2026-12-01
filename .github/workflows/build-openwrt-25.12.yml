@@ -135,8 +135,8 @@ jobs:
           ./scripts/feeds install -p small luci-app-autoreboot
           ./scripts/feeds install -p kiddin9 luci-app-filebrowser-q
           ./scripts/feeds install -p kiddin9 filebrowser-q
+          ./scripts/feeds install -p gallerydl luci-app-gallery-dl
           ./scripts/feeds install -p thunder thunder luci-app-thunder
-          python3 "$GITHUB_WORKSPACE/scripts/patch-rax3000m-dockerd.py" "$PWD"
           python3 "$GITHUB_WORKSPACE/scripts/patch-filebrowser-q-prebuilt.py" "$PWD"
           python3 "$GITHUB_WORKSPACE/scripts/apply-openwrt-25.12-theme-menu.py" "$PWD"
 
@@ -208,7 +208,7 @@ jobs:
             "EEPROM: ${EEPROM_STATUS}" \
             "Thunder source commit: ${THUNDER_COMMIT}" \
             "Thunder LuCI: Services → 迅雷 (core initialization is manual)" \
-            "VidBee Web: http://192.168.6.1:3000 (first boot initializes the data partition, 1 GiB swap, and downloads official ARM64 images when Internet is available)" > release.txt
+            "gallery-dl LuCI: Services → gallery-dl" > release.txt
           echo "FREQ=$FREQ" >> "$GITHUB_ENV"
           echo "EEPROM_STATUS=$EEPROM_STATUS" >> "$GITHUB_ENV"
           echo "BUILD_DATE=$BUILD_DATE" >> "$GITHUB_ENV"

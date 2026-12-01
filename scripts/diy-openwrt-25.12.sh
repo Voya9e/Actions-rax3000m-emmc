@@ -41,7 +41,7 @@ if marker not in source:
         count=1,
     )
     if replacements != 1:
-        raise SystemExit(f"Could not add the VidBee eMMC partition to {path}")
+        raise SystemExit(f"Could not add the eMMC data partition to {path}")
     path.write_text(source[:start] + emmc_block + source[end:])
 PY
 
@@ -118,7 +118,7 @@ exit 0
 EOF
 chmod 0755 "$THUNDER_DEFAULTS"
 
-# Start VidBee automatically from official ARM64 container images on the eMMC data partition.
+# Mount the eMMC data partition and enable swap.
 DATA_PLANNER=package/base-files/files/usr/libexec/rax3000m-data-plan.awk
 mkdir -p "$(dirname "$DATA_PLANNER")"
 cp "$(dirname "$0")/plan-rax3000m-data.awk" "$DATA_PLANNER"
@@ -133,7 +133,6 @@ STOP=90
 STORAGE_DEVICE=/dev/mmcblk0p6
 STORAGE_MOUNT=/data
 SWAPFILE="$STORAGE_MOUNT/swapfile"
-READY_FLAG=/var/run/rax3000m-data.ready
 
 log() {
     logger -t rax3000m-data "$*"
@@ -256,8 +255,7 @@ initialize_storage() {
         fi
     fi
 
-    mkdir -p "$STORAGE_MOUNT/docker" "$STORAGE_MOUNT/thunder" "$STORAGE_MOUNT/vidbee/downloads" "$STORAGE_MOUNT/vidbee/data" \
-        "$STORAGE_MOUNT/Downloads/ThunderDownloads" /mnt/data || return 1
+    mkdir -p "$STORAGE_MOUNT/thunder" "$STORAGE_MOUNT/Downloads/ThunderDownloads" /mnt/data || return 1
     if ! is_mounted /mnt/data; then
         if awk -v target=/mnt/data '$2 == target { found = 1 } END { exit !found }' /proc/mounts; then
             log "/mnt/data is already used by another filesystem"
@@ -265,15 +263,8 @@ initialize_storage() {
         fi
         mount --bind "$STORAGE_MOUNT" /mnt/data || return 1
     fi
-    chown 1000:1000 "$STORAGE_MOUNT/vidbee/downloads" "$STORAGE_MOUNT/vidbee/data"
-    uci -q show dockerd.globals >/dev/null 2>&1 || uci -q set dockerd.globals=globals
-    uci -q set 'dockerd.globals.data_root=/mnt/data/docker'
-    uci -q commit dockerd
-    /etc/init.d/dockerd enable || return 1
-    /etc/init.d/dockerd running || /etc/init.d/dockerd start || return 1
 
     if swap_is_active; then
-        touch "$READY_FLAG"
         log "Data partition mounted; existing swap file is already active"
         return 0
     fi
@@ -288,7 +279,6 @@ initialize_storage() {
     chmod 0600 "$SWAPFILE"
     swapon "$SWAPFILE" || return 1
 
-    touch "$READY_FLAG"
     log "Data partition mounted and swap enabled"
 }
 
@@ -296,7 +286,6 @@ start() (
     # UCI defaults and rcS may both request startup during the first boot.
     mkdir /var/run/rax3000m-data.lock 2>/dev/null || return 0
     trap 'rmdir /var/run/rax3000m-data.lock' EXIT
-    rm -f "$READY_FLAG"
     attempt=0
     while ! initialize_storage; do
         attempt=$((attempt + 1))
@@ -310,210 +299,20 @@ start() (
 EOF
 chmod 0755 "$DATA_INIT"
 
-VIDBEE_FIREWALL=package/base-files/files/usr/sbin/vidbee-firewall
-mkdir -p "$(dirname "$VIDBEE_FIREWALL")"
-cp "$(dirname "$0")/vidbee-firewall.sh" "$VIDBEE_FIREWALL"
-chmod 0755 "$VIDBEE_FIREWALL"
-
-VIDBEE_SUPERVISOR=package/base-files/files/usr/sbin/vidbee-supervisor
-mkdir -p "$(dirname "$VIDBEE_SUPERVISOR")"
-cat > "$VIDBEE_SUPERVISOR" <<'EOF'
+DATA_DEFAULTS=target/linux/mediatek/filogic/base-files/etc/uci-defaults/96-rax3000m-data
+cat > "$DATA_DEFAULTS" <<'EOF'
 #!/bin/sh
 
-DATA_READY_FLAG=/var/run/rax3000m-data.ready
-VIDBEE_ROOT=/data/vidbee
-API_IMAGE=ghcr.io/nexmoe/vidbee-api:latest
-WEB_IMAGE=ghcr.io/nexmoe/vidbee-web:latest
-images_ready=0
-
-log() {
-    logger -t vidbee "$*"
-}
-
-swap_is_active() {
-    while read -r active_swap rest; do
-        [ "$active_swap" -ef /data/swapfile ] && return 0
-    done < /proc/swaps
-    return 1
-}
-
-data_is_ready() {
-    [ -f "$DATA_READY_FLAG" ] \
-        && awk '$1 == "/dev/mmcblk0p6" && $2 == "/data" { found = 1 } END { exit !found }' /proc/mounts \
-        && swap_is_active
-}
-
-ensure_container() {
-    name="$1"
-    image="$2"
-    shift 2
-    previous="$name-previous"
-    replacing=0
-
-    # Recover the old container if a reboot interrupted its replacement.
-    if docker container inspect "$previous" >/dev/null 2>&1; then
-        if docker container inspect "$name" >/dev/null 2>&1; then
-            docker rm -f "$name" >/dev/null || return 1
-        fi
-        docker rename "$previous" "$name" || return 1
-    fi
-
-    expected_image="$(docker image inspect --format '{{.Id}}' "$image")" || return 1
-    if docker container inspect "$name" >/dev/null 2>&1; then
-        current_image="$(docker container inspect --format '{{.Image}}' "$name")" || return 1
-        if [ "$current_image" = "$expected_image" ]; then
-            running="$(docker container inspect --format '{{.State.Running}}' "$name")" || return 1
-            [ "$running" = true ] || docker start "$name" >/dev/null
-            return $?
-        fi
-        log "Updating $name to the downloaded image"
-        docker stop "$name" >/dev/null || return 1
-        if ! docker rename "$name" "$previous"; then
-            docker start "$name" >/dev/null || true
-            return 1
-        fi
-        replacing=1
-    fi
-
-    if docker run -d --name "$name" --restart unless-stopped "$@" "$image" >/dev/null; then
-        if [ "$replacing" -eq 1 ]; then
-            docker rm "$previous" >/dev/null || return 1
-        fi
-        return 0
-    fi
-    if [ "$replacing" -eq 1 ]; then
-        docker rm -f "$name" >/dev/null 2>&1 || true
-        docker rename "$previous" "$name" || return 1
-        docker start "$name" >/dev/null || return 1
-        log "Restored $name after replacement failed"
-    fi
-    return 1
-}
-
-while :; do
-    if ! data_is_ready; then
-        log "Waiting for the data service to mount /data and enable swap"
-        sleep 60
-        continue
-    fi
-
-    /etc/init.d/dockerd start >/dev/null 2>&1 || true
-    if ! docker info >/dev/null 2>&1; then
-        sleep 20
-        continue
-    fi
-    if [ "$(docker info --format '{{.DockerRootDir}}' 2>/dev/null)" != /mnt/data/docker ]; then
-        log "Waiting for Docker to use /mnt/data/docker before downloading VidBee"
-        sleep 20
-        continue
-    fi
-
-    # Pull once per supervisor start, including when an older latest is cached.
-    if [ "$images_ready" -eq 0 ]; then
-        log "Checking the latest official VidBee API and Web images"
-        docker pull "$API_IMAGE" || { sleep 60; continue; }
-        docker pull "$WEB_IMAGE" || { sleep 60; continue; }
-        images_ready=1
-    fi
-
-    if ! docker network inspect vidbee >/dev/null 2>&1; then
-        docker network create vidbee >/dev/null || { sleep 20; continue; }
-    fi
-    if ! /usr/sbin/vidbee-firewall; then
-        log "Unable to configure VidBee firewall access; retrying"
-        sleep 20
-        continue
-    fi
-
-    LAN_IP="$(uci -q get network.lan.ipaddr || true)"
-    if [ -z "$LAN_IP" ] || ! ip -4 address show | grep -q " $LAN_IP/"; then
-        sleep 20
-        continue
-    fi
-
-    if ! ensure_container vidbee-api "$API_IMAGE" \
-        --network vidbee --network-alias api \
-        --publish "$LAN_IP:3100:3100" \
-        --env VIDBEE_API_HOST=0.0.0.0 \
-        --env VIDBEE_API_PORT=3100 \
-        --env VIDBEE_DOWNLOAD_DIR=/data/downloads \
-        --env VIDBEE_DATA_DIR=/data/vidbee \
-        --env VIDBEE_HISTORY_STORE_PATH=/data/vidbee/vidbee.db \
-        --volume "$VIDBEE_ROOT/downloads:/data/downloads" \
-        --volume "$VIDBEE_ROOT/data:/data/vidbee"; then
-        log "Unable to start VidBee API container"
-        sleep 60
-        continue
-    fi
-
-    if ! ensure_container vidbee-web "$WEB_IMAGE" \
-        --network vidbee \
-        --publish "$LAN_IP:3000:3000" \
-        --env VIDBEE_API_URL_INTERNAL=http://api:3100 \
-        --env VIDBEE_WEB_HOST=0.0.0.0 \
-        --env VIDBEE_WEB_PORT=3000; then
-        log "Unable to start VidBee Web container"
-        sleep 60
-        continue
-    fi
-
-    log "VidBee is available at http://$LAN_IP:3000"
-    while :; do
-        if ! docker info >/dev/null 2>&1; then
-            /etc/init.d/dockerd start >/dev/null 2>&1 || true
-            sleep 60
-            continue
-        fi
-        for name in vidbee-api vidbee-web; do
-            running="$(docker container inspect --format '{{.State.Running}}' "$name" 2>/dev/null || true)"
-            if [ "$running" != true ]; then
-                docker start "$name" >/dev/null 2>&1 || break
-            fi
-        done
-        sleep 60
-    done
-done
-EOF
-chmod 0755 "$VIDBEE_SUPERVISOR"
-
-VIDBEE_INIT=package/base-files/files/etc/init.d/vidbee
-mkdir -p "$(dirname "$VIDBEE_INIT")"
-cat > "$VIDBEE_INIT" <<'EOF'
-#!/bin/sh /etc/rc.common
-
-USE_PROCD=1
-START=99
-
-start_service() {
-    procd_open_instance
-    procd_set_param command /usr/sbin/vidbee-supervisor
-    procd_set_param respawn 3600 5 5
-    procd_close_instance
-}
-EOF
-chmod 0755 "$VIDBEE_INIT"
-
-VIDBEE_DEFAULTS=target/linux/mediatek/filogic/base-files/etc/uci-defaults/96-rax3000m-vidbee
-mkdir -p "$(dirname "$VIDBEE_DEFAULTS")"
-cat > "$VIDBEE_DEFAULTS" <<'EOF'
-#!/bin/sh
-
-uci -q show dockerd.globals >/dev/null 2>&1 || uci -q set dockerd.globals=globals
-uci -q set 'dockerd.globals.data_root=/mnt/data/docker'
-uci -q commit dockerd
-/etc/init.d/dockerd enable
 /etc/init.d/rax3000m-data enable
-/etc/init.d/vidbee enable
-# UCI defaults run inside S10boot, after rcS has expanded its startup list.
-# Start both services now so the first boot follows the same storage-first order.
+# The first boot may have already passed the data service's startup slot.
 /etc/init.d/rax3000m-data start >/dev/null 2>&1 || true
-/etc/init.d/vidbee start >/dev/null 2>&1 || true
 exit 0
 EOF
-chmod 0755 "$VIDBEE_DEFAULTS"
+chmod 0755 "$DATA_DEFAULTS"
 
 # Add packages that are not shipped in the official OpenWrt feeds.
 cat >> feeds.conf.default <<'EOF'
+src-git gallerydl https://github.com/Voya9e/gallery-dl-openwrt.git;main
 src-git openclash https://github.com/vernesong/OpenClash.git;dev
 src-git small https://github.com/kenzok8/small-package.git
 src-git diskman https://github.com/sbwml/luci-app-diskman.git
