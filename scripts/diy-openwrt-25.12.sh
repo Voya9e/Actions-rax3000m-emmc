@@ -102,19 +102,43 @@ exit 0
 EOF
 chmod 0755 "$LANGUAGE_DEFAULTS"
 
-# Keep Thunder's core and downloads on the dedicated eMMC data partition.
+# Set the RAX3000M paths in the packaged defaults. A saved thunder config
+# restored by sysupgrade takes precedence over these defaults.
+THUNDER_FEED_DIR="${THUNDER_FEED_DIR:-/workdir/thunder/openwrt}"
+THUNDER_CONFIG="$THUNDER_FEED_DIR/thunder/files/thunder.config"
+sed -i \
+    -e "s|^[[:blank:]]*option config_path .*|	option config_path '/mnt/data/thunder'|" \
+    -e "s|^[[:blank:]]*option download_path .*|	option download_path '/mnt/data/Downloads/ThunderDownloads'|" \
+    "$THUNDER_CONFIG"
+grep -Eq "^[[:blank:]]*option config_path '/mnt/data/thunder'$" "$THUNDER_CONFIG"
+grep -Eq "^[[:blank:]]*option download_path '/mnt/data/Downloads/ThunderDownloads'$" "$THUNDER_CONFIG"
+
+# Supply missing options and install the board's mount guards on upgrades.
 THUNDER_DEFAULTS=target/linux/mediatek/filogic/base-files/etc/uci-defaults/95-rax3000m-thunder-storage
 mkdir -p "$(dirname "$THUNDER_DEFAULTS")"
 cat > "$THUNDER_DEFAULTS" <<'EOF'
 #!/bin/sh
 
-if [ -f /etc/config/thunder ]; then
-    uci -q set 'thunder.main.config_path=/mnt/data/thunder'
-    uci -q set 'thunder.main.download_path=/mnt/data/Downloads/ThunderDownloads'
-    uci -q set 'thunder.main.mount_bind_download_path=/thunder'
+[ -f /etc/config/thunder ] || exit 0
+
+set_if_missing() {
+    uci -q get "thunder.$1" >/dev/null || uci -q set "thunder.$1=$2"
+}
+
+install_storage_guard() {
+    local section="$1" mountpoint="$2"
+    uci -q set "thunder.$section=storage" &&
+        uci -q set "thunder.$section.path=$mountpoint" &&
+        uci -q set "thunder.$section.device=/dev/mmcblk0p6"
+}
+
+set_if_missing main main &&
+    set_if_missing main.config_path /mnt/data/thunder &&
+    set_if_missing main.download_path /mnt/data/Downloads/ThunderDownloads &&
+    set_if_missing main.mount_bind_download_path /thunder &&
+    install_storage_guard rax3000m_emmc /mnt/data &&
+    install_storage_guard rax3000m_emmc_data /data &&
     uci -q commit thunder
-fi
-exit 0
 EOF
 chmod 0755 "$THUNDER_DEFAULTS"
 
@@ -319,5 +343,5 @@ src-git diskman https://github.com/sbwml/luci-app-diskman.git
 src-git footstrap https://github.com/VizzleTF/luci-theme-footstrap.git
 src-git uniwrt https://github.com/ox1d3x3/uniwrt-luci.git
 src-git kiddin9 https://github.com/kiddin9/op-packages.git
-src-link thunder /workdir/thunder/openwrt
 EOF
+printf 'src-link thunder %s\n' "$THUNDER_FEED_DIR" >> feeds.conf.default
