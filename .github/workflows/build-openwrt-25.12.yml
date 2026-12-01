@@ -128,7 +128,7 @@ jobs:
           ./scripts/feeds install -a -p routing
           ./scripts/feeds install -a -p telephony
           ./scripts/feeds install -p openclash luci-app-openclash
-          ./scripts/feeds install -p argon luci-theme-argon
+          ./scripts/feeds install -p small luci-theme-argon
           ./scripts/feeds install -p footstrap luci-theme-footstrap
           ./scripts/feeds install -p uniwrt luci-theme-uniwrt
           ./scripts/feeds install -p diskman luci-app-diskman
