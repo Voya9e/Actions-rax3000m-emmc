@@ -138,6 +138,7 @@ jobs:
           ./scripts/feeds install -p gallerydl luci-app-gallery-dl
           ./scripts/feeds install -p thunder thunder luci-app-thunder
           python3 "$GITHUB_WORKSPACE/scripts/patch-filebrowser-q-prebuilt.py" "$PWD"
+          python3 "$GITHUB_WORKSPACE/scripts/patch-gallery-dl-storage.py" "$PWD"
           python3 "$GITHUB_WORKSPACE/scripts/apply-openwrt-25.12-theme-menu.py" "$PWD"
 
       - name: Import RAX3000M configuration

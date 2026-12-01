@@ -232,6 +232,32 @@ swap_is_active() {
     return 1
 }
 
+prepare_gallery_downloads() (
+    downloads=/mnt/data/Downloads
+    [ ! -L "$downloads" ] || exit 1
+    mkdir -p "$downloads" || exit 1
+    data_fs="$(stat -c '%d' /mnt/data)" || exit 1
+    [ "$(stat -c '%d' "$downloads")" = "$data_fs" ] || exit 1
+
+    failed=0
+    for service in xdlwui snare; do
+        case "$service" in
+            xdlwui) owner=gdl-xdl ;;
+            snare) owner=gdl-snare ;;
+        esac
+        directory="$downloads/$service"
+        if [ -L "$directory" ] ||
+           { [ ! -d "$directory" ] && ! mkdir -m 0750 "$directory"; } ||
+           [ "$(stat -c '%d' "$directory")" != "$data_fs" ] ||
+           ! chown -h "$owner:$owner" "$directory" ||
+           ! chmod u+rwx "$directory"; then
+            log "Could not prepare gallery-dl download directory: $directory"
+            failed=1
+        fi
+    done
+    exit "$failed"
+)
+
 initialize_storage() {
     ensure_data_partition || return 1
     # BLKPG (used by partx) can add p6 without populating sysfs PARTNAME.
@@ -288,6 +314,11 @@ initialize_storage() {
         mount --bind "$STORAGE_MOUNT" /mnt/data || return 1
     fi
 
+    # Both WebUIs run as dedicated users and require existing writable directories.
+    if is_mounted /mnt/data; then
+        prepare_gallery_downloads || log "Could not prepare all gallery-dl download directories"
+    fi
+
     if swap_is_active; then
         log "Data partition mounted; existing swap file is already active"
         return 0
@@ -333,6 +364,24 @@ cat > "$DATA_DEFAULTS" <<'EOF'
 exit 0
 EOF
 chmod 0755 "$DATA_DEFAULTS"
+
+# Default only the download paths; let the package manage its overlay install.
+GALLERY_DEFAULTS=target/linux/mediatek/filogic/base-files/etc/uci-defaults/97-rax3000m-gallery-dl-storage
+cat > "$GALLERY_DEFAULTS" <<'EOF'
+#!/bin/sh
+
+[ -f /etc/config/gallery-dl ] || exit 0
+
+set_if_missing() {
+    uci -q get "gallery-dl.$1" >/dev/null || uci -q set "gallery-dl.$1=$2"
+}
+
+set_if_missing main settings &&
+    set_if_missing main.xdl_download_dir /mnt/data/Downloads/xdlwui &&
+    set_if_missing main.snare_download_dir /mnt/data/Downloads/snare &&
+    uci -q commit gallery-dl
+EOF
+chmod 0755 "$GALLERY_DEFAULTS"
 
 # Add packages that are not shipped in the official OpenWrt feeds.
 cat >> feeds.conf.default <<'EOF'
