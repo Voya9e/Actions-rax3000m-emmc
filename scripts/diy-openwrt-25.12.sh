@@ -384,6 +384,7 @@ EOF
 chmod 0755 "$GALLERY_DEFAULTS"
 
 # Add packages that are not shipped in the official OpenWrt feeds.
+cp -R "$(dirname "$0")/../package/qbittorrent-enhanced-edition" package/
 cat >> feeds.conf.default <<'EOF'
 src-git gallerydl https://github.com/Voya9e/gallery-dl-openwrt.git;main
 src-git openclash https://github.com/vernesong/OpenClash.git;dev

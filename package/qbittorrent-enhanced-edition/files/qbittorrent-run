@@ -1,0 +1,51 @@
+#!/bin/sh
+set -eu
+umask 077
+
+profile="$1"
+port="$2"
+directory="$3"
+config_dir="$profile/qBittorrent/config"
+config="$config_dir/qBittorrent.conf"
+
+if [ ! -d "$directory" ] || [ ! -w "$directory" ] || [ ! -x "$directory" ]; then
+	printf 'Download directory is not writable by qbt-enhanced: %s\n' "$directory" >&2
+	exit 1
+fi
+
+# Serialize configuration writes with the previous daemon's shutdown.
+exec 9>"$profile/start.lock"
+flock -w 30 9
+mkdir -p "$config_dir"
+[ -e "$config" ] || touch "$config"
+
+tmp="$(mktemp "$config_dir/.qbittorrent.XXXXXX")"
+trap 'rm -f "$tmp"' EXIT
+DOWNLOAD_DIR="$directory" awk '
+	BEGIN {
+		values["[BitTorrent]"] = "Session\\DefaultSavePath=\"" ENVIRON["DOWNLOAD_DIR"] "\""
+		values["[Application]"] = "FileLogger\\Path=/var/log/qbittorrent"
+	}
+	/^\[[^]]+\]$/ {
+		section = $0
+		print
+		if (section in values) {
+			print values[section]
+			seen[section] = 1
+		}
+		next
+	}
+	section == "[BitTorrent]" && index($0, "Session\\DefaultSavePath=") == 1 { next }
+	section == "[Application]" && index($0, "FileLogger\\Path=") == 1 { next }
+	{ print }
+	END {
+		for (group in values) {
+			if (!(group in seen))
+				printf "\n%s\n%s\n", group, values[group]
+		}
+	}
+' "$config" > "$tmp"
+mv "$tmp" "$config"
+trap - EXIT
+
+exec /usr/bin/qbittorrent-nox --confirm-legal-notice --profile="$profile" --webui-port="$port"

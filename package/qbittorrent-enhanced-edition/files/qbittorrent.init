@@ -1,0 +1,107 @@
+#!/bin/sh /etc/rc.common
+
+START=99
+STOP=10
+USE_PROCD=1
+
+PROFILE=/etc/qbittorrent-enhanced
+DEFAULT_DOWNLOAD_DIR=/mnt/data/Downloads/qBittorrent
+SERVICE_USER=qbt-enhanced
+
+storage_error() {
+	logger -t qbittorrent "$*"
+	printf '%s\n' "$*" >&2
+	return 1
+}
+
+use_data_mount() {
+	case "$1" in
+		/mnt/data|/mnt/data/*) printf '%s\n' /mnt/data ;;
+		/data|/data/*) printf '%s\n' /data ;;
+	esac
+}
+
+writable_data_mount() {
+	awk -v target="$1" '
+		$2 == target { ready = ($1 == "/dev/mmcblk0p6" && $4 ~ /(^|,)rw(,|$)/) }
+		END { exit !ready }
+	' /proc/mounts
+}
+
+prepare_download_dir() {
+	local requested="$1" resolved mount actual_mount backing
+	case "$requested" in
+		/*) ;;
+		*) storage_error "Download directory must be an absolute path: $requested"; return 1 ;;
+	esac
+	case "$requested" in
+		*[[:cntrl:]]*|*\"*|*\\*)
+			storage_error "Download directory contains unsupported characters"
+			return 1 ;;
+	esac
+	mount="$(use_data_mount "$requested")"
+	if [ -n "$mount" ] && ! writable_data_mount "$mount"; then
+		storage_error "Download directory needs writable eMMC storage at $mount"
+		return 1
+	fi
+
+	if [ "$requested" = "$DEFAULT_DOWNLOAD_DIR" ] && [ ! -d "$requested" ]; then
+		backing="$(stat -c '%d' "$mount")" || return 1
+		if [ -L "${requested%/*}" ] || [ -L "$requested" ] ||
+		   ! mkdir -p "${requested%/*}" ||
+		   [ "$(stat -c '%d' "${requested%/*}")" != "$backing" ]; then
+			storage_error "Cannot prepare the eMMC download directory: $requested"
+			return 1
+		fi
+		mkdir -m 0750 "$requested" &&
+			chown -h "$SERVICE_USER:$SERVICE_USER" "$requested" || return 1
+	fi
+
+	resolved="$(readlink -f "$requested")" || return 1
+	[ -d "$resolved" ] || { storage_error "Download directory must already exist: $requested"; return 1; }
+	case "$resolved" in
+		*[[:cntrl:]]*|*\"*|*\\*) storage_error "Resolved download directory contains unsupported characters"; return 1 ;;
+	esac
+	actual_mount="$(use_data_mount "$resolved")"
+	if [ -n "$mount" ] || [ -n "$actual_mount" ]; then
+		if [ -z "$actual_mount" ] || ! writable_data_mount "$actual_mount" ||
+		   [ "$(stat -c '%d' "$resolved")" != "$(stat -c '%d' "$actual_mount")" ]; then
+			storage_error "Download directory does not resolve to writable eMMC storage: $requested"
+			return 1
+		fi
+	fi
+	printf '%s\n' "$resolved"
+}
+
+start_service() {
+	local enabled port directory
+	config_load qbittorrent
+	config_get_bool enabled config enabled 0
+	[ "$enabled" -eq 1 ] || return 0
+	config_get port config http_port 8080
+	config_get directory config download_dir "$DEFAULT_DOWNLOAD_DIR"
+	case "$port" in
+		''|*[!0-9]*) return 1 ;;
+	esac
+	[ "${#port}" -le 5 ] && [ "$port" -ge 1 ] && [ "$port" -le 65535 ] || return 1
+	directory="$(prepare_download_dir "$directory")" || return 1
+
+	[ ! -L "$PROFILE" ] && [ ! -L /var/log/qbittorrent ] &&
+		mkdir -p -m 0700 "$PROFILE" /var/log/qbittorrent &&
+		chown -h "$SERVICE_USER:$SERVICE_USER" "$PROFILE" /var/log/qbittorrent || return 1
+
+	procd_open_instance instance1
+	procd_set_param command /usr/libexec/qbittorrent-run "$PROFILE" "$port" "$directory"
+	procd_set_param user "$SERVICE_USER"
+	procd_set_param group "$SERVICE_USER"
+	procd_set_param env "HOME=$PROFILE"
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_set_param term_timeout 30
+	procd_set_param respawn 3600 5 5
+	procd_close_instance
+}
+
+service_triggers() {
+	procd_add_reload_trigger qbittorrent
+}

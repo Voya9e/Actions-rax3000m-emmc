@@ -135,9 +135,11 @@ jobs:
           ./scripts/feeds install -p small luci-app-autoreboot
           ./scripts/feeds install -p kiddin9 luci-app-filebrowser-q
           ./scripts/feeds install -p kiddin9 filebrowser-q
+          ./scripts/feeds install -p kiddin9 luci-app-qbittorrent-enhanced
           ./scripts/feeds install -p gallerydl luci-app-gallery-dl
           ./scripts/feeds install -p thunder thunder luci-app-thunder
           python3 "$GITHUB_WORKSPACE/scripts/patch-filebrowser-q-prebuilt.py" "$PWD"
+          python3 "$GITHUB_WORKSPACE/scripts/patch-qbittorrent-enhanced-luci.py" "$PWD"
           python3 "$GITHUB_WORKSPACE/scripts/patch-gallery-dl-storage.py" "$PWD"
           python3 "$GITHUB_WORKSPACE/scripts/apply-openwrt-25.12-theme-menu.py" "$PWD"
 
