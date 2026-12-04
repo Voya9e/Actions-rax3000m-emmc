@@ -44,6 +44,7 @@ jobs:
           "$FREE_DISK_SH"
           sudo -E apt-get -qq update -y
           bash "$ENV_SH"
+          sudo apt-get install -y patchelf python3-setuptools python3-wheel qemu-user-static
           sudo timedatectl set-timezone "$TZ"
           sudo mkdir -p /workdir
           sudo chown "$USER":"$GROUPS" /workdir
@@ -136,7 +137,7 @@ jobs:
           ./scripts/feeds install -p kiddin9 luci-app-filebrowser-q
           ./scripts/feeds install -p kiddin9 filebrowser-q
           ./scripts/feeds install -p kiddin9 luci-app-qbittorrent-enhanced
-          ./scripts/feeds install -p gallerydl luci-app-gallery-dl
+          ./scripts/feeds install -p gallerydl luci-app-gallery-dl gallery-dl-preload
           ./scripts/feeds install -p thunder thunder luci-app-thunder
           python3 "$GITHUB_WORKSPACE/scripts/patch-filebrowser-q-prebuilt.py" "$PWD"
           python3 "$GITHUB_WORKSPACE/scripts/patch-qbittorrent-enhanced-luci.py" "$PWD"
@@ -148,6 +149,7 @@ jobs:
           cat configs/openwrt-25.12-rax3000m-emmc.config >> openwrt/.config
           cd openwrt
           make defconfig
+          grep -qx CONFIG_PACKAGE_gallery-dl-preload=y .config
 
       - name: Select EEPROM calibration
         if: inputs.USE_NX30PRO_EEPROM
@@ -180,6 +182,28 @@ jobs:
           make -j"$(($(nproc)+1))" || make -j"$(nproc)" || make -j1 V=s
           echo "status=success" >> "$GITHUB_OUTPUT"
 
+      - name: Verify preinstalled gallery-dl runtime
+        run: |
+          cd openwrt
+          target=bin/targets/mediatek/filogic
+          manifest=$(find "$target" -maxdepth 1 -name '*cmcc_rax3000m*.manifest' -print -quit)
+          if [ -z "$manifest" ]; then manifest=$(find "$target" -maxdepth 1 -name '*-mediatek-filogic.manifest' -print -quit); fi
+          for package in gallery-dl-preload luci-app-gallery-dl python3 ffmpeg quickjs; do
+            grep -q "^$package " "$manifest"
+          done
+          root=$(find build_dir/target-* -maxdepth 1 -type d -name root-mediatek -print -quit)
+          test -x "$root/usr/lib/gallery-dl-preload/venv/bin/gallery-dl"
+          emulator=$(sudo mktemp "$root/tmp/gallery-dl-qemu.XXXXXX")
+          trap 'sudo rm -f "$emulator"' EXIT
+          sudo install -m 755 /usr/bin/qemu-aarch64-static "$emulator"
+          sudo chroot "$root" "/tmp/${emulator##*/}" /usr/lib/gallery-dl-preload/venv/bin/python -BI -c '
+          import sys
+          import sqlite3, flask_socketio, simple_websocket, gallery_dl, yt_dlp, yt_dlp_ejs
+          import uvloop, httptools, websockets
+          sys.path.insert(0, "/usr/lib/gallery-dl-preload/snare/backend")
+          from main import app
+          print(sys.version, app.title)'
+
       - name: Prepare eMMC release assets
         if: steps.compile.outputs.status == 'success'
         run: |
@@ -211,7 +235,7 @@ jobs:
             "EEPROM: ${EEPROM_STATUS}" \
             "Thunder source commit: ${THUNDER_COMMIT}" \
             "Thunder LuCI: Services → 迅雷 (core initialization is manual)" \
-            "gallery-dl LuCI: Services → gallery-dl" > release.txt
+            "gallery-dl: xdlwui and Snare preinstalled (Services → gallery-dl)" > release.txt
           echo "FREQ=$FREQ" >> "$GITHUB_ENV"
           echo "EEPROM_STATUS=$EEPROM_STATUS" >> "$GITHUB_ENV"
           echo "BUILD_DATE=$BUILD_DATE" >> "$GITHUB_ENV"
