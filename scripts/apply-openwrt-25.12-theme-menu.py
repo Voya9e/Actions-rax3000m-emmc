@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Apply theme-specific LuCI menus and UniWRT submenu accordion behavior."""
+"""Apply theme-specific LuCI menus and verify the UniWRT feed fixes."""
 
 from pathlib import Path
+import json
 import sys
 
 
@@ -78,26 +79,21 @@ replace_all(
 replace_all(
     "feeds/small/luci-theme-argon/htdocs/luci-static/resources/menu-argon.js",
     "var children = ui.menu.getChildren(tree);",
-    "var children = ui.menu.getChildren(tree).filter(function (child) { return child.satisfied !== false; });",
+    "var children = ui.menu.getChildren(tree).filter(function (child) { return child.satisfied !== false && child.name !== 'footstrap'; });",
 )
 
-# UniWRT's menu_expanded=0 limits which section opens on page load, but its
-# click handler otherwise lets several sections stay open. Make the collapsed
-# mode behave like Footstrap's auto-collapse option; preserve expand-all mode.
-replace_once(
-    "feeds/uniwrt/luci-theme-uniwrt/htdocs/luci-static/resources/menu-uniwrt.js",
-    '''\t\t\t\t\t\tvar isOpen = subEl.classList.toggle('open');
-\t\t\t\t\t\tnavItem.classList.toggle('open', isOpen);''',
-    '''\t\t\t\t\t\tvar isOpen = subEl.classList.toggle('open');
-\t\t\t\t\t\tnavItem.classList.toggle('open', isOpen);
-\t\t\t\t\t\tif (isOpen && !expandAll) {
-\t\t\t\t\t\t\tgroup.querySelectorAll('.u-nav-sub.open').forEach(function(panel) {
-\t\t\t\t\t\t\t\tif (panel === subEl) return;
-\t\t\t\t\t\t\t\tpanel.classList.remove('open');
-\t\t\t\t\t\t\t\tpanel.previousElementSibling.classList.remove('open');
-\t\t\t\t\t\t\t});
-\t\t\t\t\t\t}''',
-)
+# UniWRT ships title-free shared routes and adds labels only to its own tree.
+# Fail the build if the feed loses these fixes instead of shipping mixed menus.
+uniwrt = root / "feeds/uniwrt/luci-theme-uniwrt"
+menu = json.loads((uniwrt / "root/usr/share/luci/menu.d/luci-theme-uniwrt.json").read_text(encoding="utf-8"))
+for route in ("admin/system/uniwrt", "admin/uniwrt-overview", "admin/uniwrt-netmap"):
+    if menu[route].get("title"):
+        raise SystemExit(f"UniWRT feed exposes a theme-only route: {route}")
+sidebar = (uniwrt / "htdocs/luci-static/resources/menu-uniwrt.js").read_text(encoding="utf-8")
+for required in ("withPageTitles", "c.satisfied !== false", "c.name !== 'footstrap'"):
+    if required not in sidebar:
+        raise SystemExit(f"UniWRT feed is missing menu filtering: {required}")
+
 
 # The dispatcher caches menu dependencies by menu-file metadata. Include the
 # active theme in the cache key so UCI-dependent menu visibility updates after
@@ -110,4 +106,4 @@ replace_once(
     "\t\t\thash(active_theme, hash_filelist(files)));",
 )
 
-print("Configured theme-specific LuCI menus, UniWRT submenu folding, and cache refresh")
+print("Configured theme-specific LuCI menus, verified UniWRT feed fixes, and cache refresh")
