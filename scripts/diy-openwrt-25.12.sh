@@ -265,7 +265,8 @@ initialize_storage() {
         log "Refusing to use a partition without the data partition label"
         return 1
     }
-    geometry="$(partx --show --nr 6 --output START,SECTORS --noheadings --raw /dev/mmcblk0)" || return 1
+    # --raw already selects listing mode; --show is a conflicting mode.
+    geometry="$(partx --nr 6 --output START,SECTORS --noheadings --raw /dev/mmcblk0)" || return 1
     set -- $geometry
     [ "$#" -eq 2 ] && [ "$1" = "$(cat /sys/class/block/mmcblk0p6/start)" ] \
         && [ "$2" = "$(cat /sys/class/block/mmcblk0p6/size)" ] || {
