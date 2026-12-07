@@ -90,20 +90,33 @@ for route in ("admin/system/uniwrt", "admin/uniwrt-overview", "admin/uniwrt-netm
     if menu[route].get("title"):
         raise SystemExit(f"UniWRT feed exposes a theme-only route: {route}")
 sidebar = (uniwrt / "htdocs/luci-static/resources/menu-uniwrt.js").read_text(encoding="utf-8")
-for required in ("withPageTitles", "c.satisfied !== false", "c.name !== 'footstrap'"):
-    if required not in sidebar:
-        raise SystemExit(f"UniWRT feed is missing menu filtering: {required}")
+if "withPageTitles" not in sidebar:
+    raise SystemExit("UniWRT feed no longer adds its page titles in its own sidebar")
 
 
 # The dispatcher caches menu dependencies by menu-file metadata. Include the
 # active theme in the cache key so UCI-dependent menu visibility updates after
 # the theme changes instead of reusing a stale tree.
+dispatcher = "feeds/luci/modules/luci-base/ucode/dispatcher.uc"
 replace_once(
-    "feeds/luci/modules/luci-base/ucode/dispatcher.uc",
+    dispatcher,
+    "\tlet cachefile;\n\n"
+    "\tif (indexcache) {\n"
     "\t\tcachefile = sprintf('%s.%08x.json', indexcache, hash_filelist(files));",
-    "\t\tlet active_theme = uci.get('luci', 'main', 'mediaurlbase') || '';\n"
+    "\tlet cachefile;\n"
+    "\tlet active_theme = uci.get('luci', 'main', 'mediaurlbase') || '';\n\n"
+    "\tif (indexcache) {\n"
     "\t\tcachefile = sprintf('%s.%08x.json', indexcache,\n"
     "\t\t\thash(active_theme, hash_filelist(files)));",
+)
+
+# Apply the UniWRT settings route condition in LuCI without editing its feed.
+replace_once(
+    dispatcher,
+    "\t\t\t\t\t\tnode.satisfied = check_depends(spec);",
+    "\t\t\t\t\t\tnode.satisfied = check_depends(spec) &&\n"
+    "\t\t\t\t\t\t\t(path != 'admin/system/uniwrt' || "
+    "active_theme == '/luci-static/uniwrt');",
 )
 
 print("Configured theme-specific LuCI menus, verified UniWRT feed fixes, and cache refresh")
