@@ -48,35 +48,20 @@ PY
 # Keep the LAN address used by the existing RAX3000M firmware.
 sed -i 's/192[.]168[.]1[.]1/192.168.6.1/g' package/base-files/files/bin/config_generate
 
-# Enable both RAX3000M radios with the requested open-network SSIDs on first boot.
-WIFI_DEFAULTS=target/linux/mediatek/filogic/base-files/etc/uci-defaults/99-rax3000m-wifi
+# Supply defaults only when mac80211 generates a missing radio configuration.
+WIFI_DEFAULTS=target/linux/mediatek/filogic/base-files/etc/board.d/04-rax3000m-wifi
 mkdir -p "$(dirname "$WIFI_DEFAULTS")"
 cat > "$WIFI_DEFAULTS" <<'EOF'
-#!/bin/sh
+. /lib/functions/uci-defaults.sh
 
-for radio in $(uci show wireless | grep '=wifi-device$' | cut -d. -f2 | cut -d= -f1); do
-    band="$(uci -q get "wireless.$radio.band")"
-    case "$band" in
-        2g) ssid='蓝袜子' ;;
-        5g) ssid='BlueSock' ;;
-        *) continue ;;
-    esac
-
-    uci -q set "wireless.$radio.disabled=0"
-
-    for iface in $(uci show wireless | grep '=wifi-iface$' | cut -d. -f2 | cut -d= -f1); do
-        [ "$(uci -q get "wireless.$iface.device")" = "$radio" ] || continue
-        uci -q set "wireless.$iface.ssid=$ssid"
-        uci -q set "wireless.$iface.encryption=none"
-        uci -q delete "wireless.$iface.key" || true
-        uci -q set "wireless.$iface.disabled=0"
-    done
-done
-
-uci commit wireless
-exit 0
+[ "$(board_name)" = "cmcc,rax3000m" ] || exit 0
+board_config_update
+# mac80211 requires a country for 5 GHz defaults. Use the world domain.
+ucidef_set_country "00"
+ucidef_set_wireless 2g '蓝袜子' none
+ucidef_set_wireless 5g 'BlueSock' none
+board_config_flush
 EOF
-chmod 0755 "$WIFI_DEFAULTS"
 
 # Set the router's default system time zone to Shanghai on first boot.
 TIMEZONE_DEFAULTS=target/linux/mediatek/filogic/base-files/etc/uci-defaults/98-rax3000m-timezone
@@ -162,6 +147,26 @@ log() {
     logger -t rax3000m-data "$*"
 }
 
+preserve_partition_table() (
+    backup_dir="$2"
+    mkdir -p "$backup_dir" || exit 1
+    original="$backup_dir/partition-table.before.sfdisk"
+    if [ -e "$original" ]; then
+        cmp -s "$1" "$original" || {
+            log "Current GPT differs from the preserved backup; refusing to retry"
+            exit 1
+        }
+    else
+        cp "$1" "$original.tmp" && mv "$original.tmp" "$original" || exit 1
+    fi
+    if [ ! -d "$backup_dir/gpt-original" ]; then
+        mkdir -p "$backup_dir/gpt-pending" || exit 1
+        sfdisk --backup-pt-sectors --backup-file "$backup_dir/gpt-pending/gpt" /dev/mmcblk0 || exit 1
+        mv "$backup_dir/gpt-pending" "$backup_dir/gpt-original" || exit 1
+    fi
+    sync
+)
+
 ensure_data_partition() (
     [ -b "$STORAGE_DEVICE" ] && exit 0
     [ -b /dev/mmcblk0 ] || exit 1
@@ -204,15 +209,9 @@ ensure_data_partition() (
         exit 1
     }
     backup_dir=/etc/rax3000m-data
-    mkdir -p "$backup_dir" || exit 1
-    [ ! -e "$backup_dir/partition-table.before.sfdisk" ] || {
-        log "An earlier partition creation attempt needs inspection; GPT backup preserved"
-        exit 1
-    }
-    cp "$work_dir/before" "$backup_dir/partition-table.before.sfdisk" || exit 1
-    sync
+    preserve_partition_table "$work_dir/before" "$backup_dir" || exit 1
     log "Creating data partition in unused eMMC tail space; GPT backup saved in $backup_dir"
-    sfdisk --backup --backup-file "$backup_dir/gpt" --no-reread --no-tell-kernel \
+    sfdisk --no-reread --no-tell-kernel \
         --wipe never --wipe-partitions never /dev/mmcblk0 \
         < "$work_dir/after" > "$backup_dir/create.log" 2>&1 || exit 1
     sync
@@ -258,6 +257,34 @@ prepare_gallery_downloads() (
     exit "$failed"
 )
 
+# Read all probe tags. A blank GPT partition can still have PART_ENTRY_* tags.
+# Require affirmative partition identification before allowing mkfs; a failed
+# probe or an inner partition table must never be treated as blank space.
+data_filesystem() {
+    local tags result
+    tags="$(blkid -p -o export "$STORAGE_DEVICE")" || {
+        log "Cannot probe data partition (blkid status $?)"
+        return 1
+    }
+    result="$(printf '%s\n' "$tags" | awk -F= '
+        /^TYPE=/ { fs = $2 }
+        /^PART_ENTRY_SCHEME=gpt$/ { gpt = 1 }
+        /^PART_ENTRY_NUMBER=6$/ { sixth = 1 }
+        /^PART_ENTRY_NAME=data$/ { data = 1 }
+        /^PTTYPE=|^PTUUID=/ { nested = 1 }
+        !/^(DEVNAME|PART_ENTRY_[A-Z_]+)=/ { signature = 1 }
+        END {
+            if (nested) exit 1
+            if (fs == "ext4" || fs == "f2fs") print fs
+            else if (!signature && gpt && sixth && data) print "blank"
+            else exit 1
+        }')" || {
+        log "Unknown or unsupported data partition signature; leaving partition untouched"
+        return 1
+    }
+    printf '%s\n' "$result"
+}
+
 initialize_storage() {
     ensure_data_partition || return 1
     # BLKPG (used by partx) can add p6 without populating sysfs PARTNAME.
@@ -292,16 +319,11 @@ initialize_storage() {
                 log "The data partition is in use as a swap device"
                 return 1
             fi
-            probe_status=0
-            fs_type="$(blkid -p -s TYPE -o value "$STORAGE_DEVICE" 2>/dev/null)" || probe_status=$?
-            case "$fs_type:$probe_status" in
-                ext4:0|f2fs:0) ;;
-                :2)
-                    mkfs.ext4 -L data "$STORAGE_DEVICE" < /dev/null || return 1
-                    fs_type=ext4
-                    ;;
-                *) log "Cannot safely initialize data (filesystem=$fs_type, probe=$probe_status)"; return 1 ;;
-            esac
+            fs_type="$(data_filesystem)" || return 1
+            if [ "$fs_type" = blank ]; then
+                mkfs.ext4 -L data "$STORAGE_DEVICE" < /dev/null || return 1
+                fs_type=ext4
+            fi
             mount -t "$fs_type" -o noatime "$STORAGE_DEVICE" "$STORAGE_MOUNT" || return 1
         fi
     fi
@@ -319,14 +341,17 @@ initialize_storage() {
     if is_mounted /mnt/data; then
         prepare_gallery_downloads || log "Could not prepare all gallery-dl download directories"
     fi
+}
 
+enable_data_swap() (
+    umask 077
     if swap_is_active; then
         log "Data partition mounted; existing swap file is already active"
         return 0
     fi
     if [ ! -e "$SWAPFILE" ]; then
-        swap_tmp="$SWAPFILE.tmp"
-        rm -f "$swap_tmp"
+        swap_tmp="$(mktemp "$STORAGE_MOUNT/.swapfile.XXXXXX")" || return 1
+        trap 'rm -f "$swap_tmp"' EXIT
         dd if=/dev/zero of="$swap_tmp" bs=1M count=1024 || return 1
         chmod 0600 "$swap_tmp"
         mkswap "$swap_tmp" || return 1
@@ -336,7 +361,7 @@ initialize_storage() {
     swapon "$SWAPFILE" || return 1
 
     log "Data partition mounted and swap enabled"
-}
+)
 
 start() (
     # UCI defaults and rcS may both request startup during the first boot.
@@ -346,11 +371,12 @@ start() (
     while ! initialize_storage; do
         attempt=$((attempt + 1))
         [ "$attempt" -lt 30 ] || {
-            log "Unable to initialize the data partition or swap"
+            log "Unable to initialize the data partition"
             return 1
         }
         sleep 2
     done
+    enable_data_swap || log "Data mounted; swap setup failed"
 )
 EOF
 chmod 0755 "$DATA_INIT"
@@ -361,7 +387,7 @@ cat > "$DATA_DEFAULTS" <<'EOF'
 
 /etc/init.d/rax3000m-data enable
 # The first boot may have already passed the data service's startup slot.
-/etc/init.d/rax3000m-data start >/dev/null 2>&1 || true
+/etc/init.d/rax3000m-data start 2>&1 | logger -t rax3000m-data
 exit 0
 EOF
 chmod 0755 "$DATA_DEFAULTS"

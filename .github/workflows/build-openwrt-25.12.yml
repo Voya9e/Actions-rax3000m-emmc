@@ -30,7 +30,11 @@ env:
   TZ: Asia/Shanghai
 
 jobs:
+  storage-tests:
+    uses: ./.github/workflows/test-rax3000m-storage.yml
+
   build:
+    needs: storage-tests
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout this repository
@@ -143,6 +147,7 @@ jobs:
           python3 "$GITHUB_WORKSPACE/scripts/patch-qbittorrent-enhanced-luci.py" "$PWD"
           python3 "$GITHUB_WORKSPACE/scripts/patch-gallery-dl-storage.py" "$PWD"
           python3 "$GITHUB_WORKSPACE/scripts/apply-openwrt-25.12-theme-menu.py" "$PWD"
+          node "$GITHUB_WORKSPACE/tests/test-uniwrt-menu.cjs" feeds/uniwrt/luci-theme-uniwrt/htdocs/luci-static/resources/menu-uniwrt.js
 
       - name: Import RAX3000M configuration
         run: |
@@ -241,7 +246,7 @@ jobs:
           echo "BUILD_DATE=$BUILD_DATE" >> "$GITHUB_ENV"
 
       - name: Publish release
-        if: steps.compile.outputs.status == 'success' && !cancelled()
+        if: success() && steps.compile.outputs.status == 'success'
         uses: softprops/action-gh-release@v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

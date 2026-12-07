@@ -26,19 +26,6 @@ def replace_once(relative_path: str, old: str, new: str) -> None:
     path.write_text(source.replace(old, new, 1), encoding="utf-8")
 
 
-def replace_all(relative_path: str, old: str, new: str) -> None:
-    path = root / relative_path
-    source = path.read_text(encoding="utf-8")
-    if old not in source:
-        if new in source:
-            return
-        raise SystemExit(
-            f"Expected patch target in {path}, found none; "
-            "upstream source may have changed"
-        )
-    path.write_text(source.replace(old, new), encoding="utf-8")
-
-
 replace_once(
     "feeds/footstrap/luci-theme-footstrap/root/usr/share/luci/menu.d/"
     "luci-theme-footstrap.json",
@@ -68,20 +55,6 @@ replace_once(
 )
 
 
-# Both custom theme sidebars consume the full LuCI menu tree; omit nodes whose
-# theme/ACL dependencies are not satisfied for the active theme.
-replace_all(
-    "feeds/footstrap/luci-theme-footstrap/htdocs/luci-static/resources/fs-chrome.js",
-    "const children = ui.menu.getChildren(node);",
-    "const children = ui.menu.getChildren(node).filter((child) => child.satisfied !== false);",
-)
-
-replace_all(
-    "feeds/small/luci-theme-argon/htdocs/luci-static/resources/menu-argon.js",
-    "var children = ui.menu.getChildren(tree);",
-    "var children = ui.menu.getChildren(tree).filter(function (child) { return child.satisfied !== false && child.name !== 'footstrap'; });",
-)
-
 # UniWRT ships title-free shared routes and adds labels only to its own tree.
 # Fail the build if the feed loses these fixes instead of shipping mixed menus.
 uniwrt = root / "feeds/uniwrt/luci-theme-uniwrt"
@@ -89,11 +62,6 @@ menu = json.loads((uniwrt / "root/usr/share/luci/menu.d/luci-theme-uniwrt.json")
 for route in ("admin/system/uniwrt", "admin/uniwrt-overview", "admin/uniwrt-netmap"):
     if menu[route].get("title"):
         raise SystemExit(f"UniWRT feed exposes a theme-only route: {route}")
-sidebar = (uniwrt / "htdocs/luci-static/resources/menu-uniwrt.js").read_text(encoding="utf-8")
-if "withPageTitles" not in sidebar:
-    raise SystemExit("UniWRT feed no longer adds its page titles in its own sidebar")
-
-
 # The dispatcher caches menu dependencies by menu-file metadata. Include the
 # active theme in the cache key so UCI-dependent menu visibility updates after
 # the theme changes instead of reusing a stale tree.

@@ -195,6 +195,7 @@ jobs:
       if: steps.compile.outputs.status == 'success' && env.UPLOAD_RELEASE == 'true' && !cancelled()
       with:
         keep_latest: 7
+        delete_tag_pattern: "-23.05-SNAPSHOT-rax3000m-emmc-ubootmod-"
         delete_tags: true
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
